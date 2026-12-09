@@ -1,0 +1,73 @@
+name: Full Stack Application Deployment Test
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  COMPOSE_PROJECT_NAME: prz2
+
+jobs:
+  deploy-and-test:
+    runs-on: self-hosted            # Критерий 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create .env from secrets          # Критерий 3
+        env:
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          APP_PORT: ${{ secrets.APP_PORT }}
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          API_KEY: ${{ secrets.API_KEY }}
+        run: |
+          cat > .env <<EOT
+          DB_HOST=app-db
+          DB_PORT=5432
+          DB_NAME=${DB_NAME}
+          DB_USER=${DB_USER}
+          DB_PASSWORD=${DB_PASSWORD}
+          APP_PORT=${APP_PORT}
+          APP_SECRET=${APP_SECRET}
+          API_KEY=${API_KEY}
+          EOT
+          # маскированная копия — для артефакта (значения секретов не сохраняются)
+          sed 's/=.*/=***/' .env > env.masked
+          cat env.masked
+
+      - name: Deploy with Docker Compose        # Критерий 2
+        run: |
+          docker compose up -d --build
+          for i in $(seq 1 20); do
+            docker compose ps --format '{{.Status}}' | grep -vq "Up" || break
+            sleep 3
+          done
+          docker compose ps
+
+      - name: Verify containers are running
+        run: |
+          [ "$(docker compose ps --status running -q | wc -l)" -ge 2 ] || { docker compose logs; exit 1; }
+
+      - name: Run application tests             # Критерий 4
+        run: ./scripts/test.sh
+
+      - name: Save Docker logs
+        if: always()
+        run: |
+          docker compose logs > deployment-logs.txt || true
+          docker images > docker-images.txt
+          docker ps -a > docker-ps.txt
+
+      - name: Upload artifacts                  # Критерий 3
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-artifacts
+          path: |
+            env.masked
+            test-report.md
+            deployment-logs.txt
+            docker-images.txt
+            docker-ps.txt
+          retention-days: 30
